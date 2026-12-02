@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include "queue.h"
 #include "fiber.h"
-#include "task.h"
+
 
 typedef struct scheduler scheduler_t;
 
@@ -47,15 +47,22 @@ struct scheduler {
 };
 
 extern _Thread_local worker_t *current_worker;
-void worker_init_current(worker_t *scheduler);
+void worker_init_current(worker_t *worker);
+void worker_push(worker_t *worker, fiber_t *fiber);
+fiber_t worker_pop(worker_t *worker, fiber_t *fiber);
 
 bool scheduler_init(scheduler_t *sched, uint32_t n_workers);
 bool scheduler_run(scheduler_t *sched);
 void scheduler_destroy(scheduler_t *sched);
 
-fiber_t *fiber_spawn(task_t task);
-fiber_t *fiber_spawn_pinned(task_t task);
+void global_push(scheduler_t *sched, fiber_t *fiber);
+fiber_t *global_pop(scheduler_t* sched);
+
+fiber_t *fiber_spawn_in(scheduler_t *sched, task_t task);
+
 void fiber_yield(void);
+void fiber_wake(fiber_t *target);
 void *fiber_join(fiber_t *target);
+void fiber_park(fiber_t target);
 
 #endif //SCHEDULER_H

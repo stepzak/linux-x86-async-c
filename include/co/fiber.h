@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "task.h"
 
+#define JOINER_DONE ((fiber_t*)0x1)
+
 typedef enum {
     FIBER_READY = 0,
     FIBER_RUNNING,
@@ -12,12 +14,10 @@ typedef enum {
     FIBER_IDLE
 } fiber_status_t;
 
-typedef int fiber_id_t;
 
 typedef struct fiber_t fiber_t;
 
 struct fiber_t {
-    fiber_id_t id;
     void* rsp;
     void* stack_base;
     size_t stack_size;
@@ -29,11 +29,14 @@ struct fiber_t {
 
     void *wait_handle;
     _Atomic uint32_t wait_events;
-    _Atomic(fiber_t*) *joiner;
+    _Atomic(fiber_t*) joiner;
 
     fiber_t *next; //global queue
 };
 
 extern void co_switch(void** old_sp, void* new_sp);
+
+fiber_t *fiber_spawn(task_t task);
+fiber_t *fiber_spawn_pinned(task_t task);
 
 #endif //FIBER_H
