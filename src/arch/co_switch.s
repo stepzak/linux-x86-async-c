@@ -22,4 +22,5 @@ co_switch:
 
     ret
 .size co_switch, .-co_switch
+
 .section .note.GNU-stack,"",@progbits
