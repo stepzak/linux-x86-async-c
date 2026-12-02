@@ -5,10 +5,12 @@
 
 
 void fiber_trampoline(void) {
-    scheduler_t *sched = current_scheduler;
-    struct fiber *f = sched->current_fiber;
-    f->func(f->arg);
+    worker_t *wrk = current_worker;
+    fiber_t *f = wrk->current_fiber;
+    run_task(&f->task);
     f->status = FIBER_DONE;
-    co_switch(&f->rsp, sched->main_rsp);
+    co_switch(&f->rsp, wrk->main_rsp);
     exit(EXIT_FAILURE);
 }
+
+fiber_t *fiber_create_inner() {}
