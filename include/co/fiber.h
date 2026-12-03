@@ -17,6 +17,7 @@ typedef enum {
 
 
 typedef struct fiber_t fiber_t;
+typedef struct scheduler scheduler_t;
 
 struct fiber_t {
     void* rsp;
@@ -24,13 +25,16 @@ struct fiber_t {
     size_t stack_size;
 
     _Atomic(fiber_status_t) status;
-    int32_t pinned_worker_id; //-1 = no pin
 
+    int32_t pinned_worker_id; //-1 = no pin
+    
     task_t task;
 
     void *wait_handle;
     _Atomic uint32_t wait_events;
     _Atomic(fiber_t*) joiner;
+
+    scheduler_t *sched;
 
     fiber_t *next; //global queue
 };

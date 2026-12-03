@@ -23,6 +23,8 @@ typedef struct worker {
     uint32_t tick;
     uint32_t rng_state;
 
+    _Atomic(fiber_t*) remote_inbox;
+
     fiber_t *next;
     spmc_lfq_t(fiber_t*) queue;
 
@@ -67,6 +69,6 @@ fiber_t *fiber_spawn_in(scheduler_t *sched, task_t task);
 void fiber_yield(void);
 void fiber_wake(fiber_t *target);
 void *fiber_join(fiber_t *target);
-void fiber_park(fiber_t target);
+void fiber_park(void);
 
 #endif //SCHEDULER_H

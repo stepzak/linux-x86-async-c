@@ -3,6 +3,7 @@
 #include "co/queue.h"
 #include "co/spin.h"
 #include "co/stack_pool.h"
+#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -13,6 +14,7 @@ void worker_init_current(worker_t *worker) {
 }
 
 bool global_push(scheduler_t *sched, fiber_t *fiber) {
+    fiber->next = NULL;
     while (atomic_flag_test_and_set_explicit(&sched->g_lock, memory_order_acquire)) {
         cpu_relax();
     } 
@@ -59,6 +61,22 @@ static bool global_push_trampoline(void *spmc_lfq, void *el_buf, size_t el_size,
     return global_push(sched, f);
 }
 
+void worker_push_pinned_remote(worker_t *target, fiber_t *f) {
+    fiber_t *head = atomic_load_explicit(&target->remote_inbox, memory_order_relaxed);
+    do {
+        f->next = head;
+    } while (!atomic_compare_exchange_weak_explicit(
+        &target->remote_inbox, &head, f,
+        memory_order_release, memory_order_relaxed));
+
+    if (atomic_load_explicit(&target->sched->idle_workers, memory_order_acquire) > 0) {
+        pthread_mutex_lock(&target->sched->sleep_mtx);
+        pthread_cond_broadcast(&target->sched->sleep_cv);
+        pthread_mutex_unlock(&target->sched->sleep_mtx);
+    }
+}
+
+
 bool worker_push(worker_t *worker, fiber_t *fiber) {
     if (fiber->pinned_worker_id >= 0) {
         if (fiber->pinned_worker_id != (int32_t)worker->id) return false;
@@ -73,18 +91,37 @@ bool worker_push(worker_t *worker, fiber_t *fiber) {
         worker->next = fiber;
         return true;
     }
-    if (!worker->next) {
-        worker->next = fiber;
-        return true;
+    bool ok = spmc_lfq_push(worker->queue, &fiber, global_push_trampoline, worker->sched);
+    if (ok && atomic_load_explicit(&worker->sched->idle_workers, memory_order_acquire) > 0) {
+        pthread_cond_signal(&worker->sched->sleep_cv);
     }
-    else return spmc_lfq_push(worker->queue, &fiber, global_push_trampoline, worker->sched);
+    return ok;
 }
 
 fiber_t *worker_pop(worker_t *worker) {
+    if (!worker->pinned_head && atomic_load_explicit(&worker->remote_inbox, memory_order_acquire) != NULL) {
+    fiber_t *batch = atomic_exchange_explicit(&worker->remote_inbox, NULL, memory_order_acquire);
+    while (batch) {
+        fiber_t *next = batch->next;
+        batch->next = worker->pinned_head;
+        worker->pinned_head = batch;
+        if (!worker->pinned_tail) worker->pinned_tail = batch;
+        batch = next;
+    }
+}
     if (worker->next) {
         fiber_t *f = worker->next;
         worker->next = NULL;
         return f;
+    }
+    if (worker->pinned_head) {
+        fiber_t *out = worker->pinned_head;
+        worker->pinned_head = out->next;
+        if (!worker->pinned_head) {
+            worker->pinned_tail = NULL;
+        }
+        out->next = NULL;
+        return out;
     }
     fiber_t *out = NULL;
     if (spmc_lfq_pop_into(worker->queue, &out)) {
@@ -147,7 +184,7 @@ void idle_loop(void) {
             if (st == FIBER_DONE) {
                 atomic_fetch_sub_explicit(&sched->active_fibers, 1, memory_order_release);
                 fiber_t *waiter = atomic_exchange_explicit(&f->joiner, JOINER_DONE, memory_order_acq_rel);
-                if (f->joiner == JOINER_DETACHED) {
+                if (waiter == JOINER_DETACHED) {
                     stack_free(f->stack_base);
                     free(f);
                 } else if (waiter != NULL) {
@@ -161,7 +198,7 @@ void idle_loop(void) {
         if (atomic_load_explicit(&sched->active_fibers, memory_order_acquire) == 0) {
             w->is_running = false;
             pthread_mutex_lock(&sched->sleep_mtx);
-            pthread_cond_signal(&sched->sleep_cv);
+            pthread_cond_broadcast(&sched->sleep_cv);
             pthread_mutex_unlock(&sched->sleep_mtx);
             break;
         }
@@ -177,3 +214,50 @@ void idle_loop(void) {
     }
     co_switch(&w->idle_fiber->rsp, w->main_rsp);
 }
+
+static void fiber_to_idle(fiber_status_t status) {
+    worker_t *w = current_worker;
+    fiber_t *f = w->current_fiber;
+
+    atomic_store_explicit(&f->status, status, memory_order_release);
+    co_switch(&f->rsp, w->idle_fiber->rsp);
+}
+
+void fiber_park(void) {
+    fiber_to_idle(FIBER_WAITING);
+}
+
+void fiber_yield(void) {
+    fiber_to_idle(FIBER_READY);
+}
+
+void *fiber_join(fiber_t *target) {
+    worker_t *w = current_worker;
+    fiber_t *f = w->current_fiber;
+
+    atomic_store_explicit(&f->status, FIBER_WAITING, memory_order_release);
+    fiber_t *expected = NULL;
+    if (atomic_compare_exchange_strong_explicit(&target->joiner, &expected, f, memory_order_acq_rel, memory_order_acquire)) {
+        co_switch(&f->rsp, w->idle_fiber->rsp);
+    } else {
+        atomic_store_explicit(&f->status, FIBER_RUNNING, memory_order_release);
+    }
+    void *res = target->task.res_ptr;
+    stack_free(target->stack_base);
+    free(target);
+    return res;
+}
+
+void fiber_wake(fiber_t *target) {
+    while(atomic_load_explicit(&target->status, memory_order_acquire) != FIBER_WAITING) {
+        cpu_relax();
+    }
+
+    atomic_store_explicit(&target->status, memory_order_release, FIBER_READY);
+    if (current_worker != NULL && target->pinned_worker_id < 0) {
+        worker_push(current_worker, target);
+    } else {
+        worker_push_pinned_remote(target->sched->workers[target->pinned_worker_id], target);
+    }
+}
+

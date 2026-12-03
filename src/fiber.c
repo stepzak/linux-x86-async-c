@@ -7,7 +7,9 @@
 #include "co/fiber.h"
 #include "co/scheduler.h"
 
-#define NREGISTERS 6 //TODO: make env var or smth idk
+#define NREGISTERS 6 //TODO: make env var or smth idk: r15-r12, rbx, rbp
+
+_Static_assert(NREGISTERS > 0, "NREGISTED must be positive");
 
 __attribute__((force_align_arg_pointer))
 static void fiber_trampoline(void) {
@@ -33,13 +35,10 @@ static fiber_t *fiber_create_inner(scheduler_t *sched, task_t task, bool pin) {
     stack_top &= ~(uintptr_t)0xF;
 
     uint64_t *rsp = (uint64_t*)(stack_top -( NREGISTERS + 1) * sizeof(void*));
-    rsp[0] = 0; //r15
-    rsp[1] = 0; //r14
-    rsp[2] = 0; //r13
-    rsp[3] = 0; //r12
-    rsp[4] = 0; //rbx
-    rsp[5] = 0; //rbp
-    rsp[6] = (uint64_t)fiber_trampoline; //ret
+    for (int i = 0; i < NREGISTERS; i++) {
+        rsp[i] = 0;
+    }
+    rsp[NREGISTERS] = (uint64_t)fiber_trampoline;
     fiber->rsp = rsp;
     if (pin) {
         fiber->pinned_worker_id = current_worker->id;
@@ -53,6 +52,7 @@ static fiber_t *fiber_create_inner(scheduler_t *sched, task_t task, bool pin) {
     fiber->stack_base = stack_base;
     fiber->stack_size = FIBER_STACK_SIZE;
     fiber->status = FIBER_READY;
+    fiber->sched = sched;
     atomic_fetch_add_explicit(&sched->active_fibers, 1, memory_order_release);
     return fiber;
 }
