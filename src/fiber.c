@@ -13,11 +13,9 @@ __attribute__((force_align_arg_pointer))
 static void fiber_trampoline(void) {
     worker_t *wrk = current_worker;
     fiber_t *f = wrk->current_fiber;
+
     run_task(&f->task);
-    fiber_t *waiter = atomic_exchange_explicit(&f->joiner, JOINER_DONE, memory_order_acq_rel);
-    if (waiter != NULL) {
-        fiber_wake(waiter);
-    }
+
     atomic_store_explicit(&f->status, FIBER_DONE, memory_order_release);
     co_switch(&f->rsp, wrk->idle_fiber->rsp);
     exit(EXIT_FAILURE);

@@ -21,16 +21,20 @@ typedef struct worker {
     bool is_running;
     uint32_t id;
     uint32_t tick;
+    uint32_t rng_state;
 
     fiber_t *next;
     spmc_lfq_t(fiber_t*) queue;
+
+    fiber_t *pinned_head;
+    fiber_t *pinned_tail;
 
     scheduler_t *sched;
     pthread_t *os_thread;
 } worker_t;
 
 struct scheduler {
-    worker_t *workers;
+    worker_t **workers;
     uint32_t n_workers;
 
     atomic_flag g_lock;
@@ -48,14 +52,14 @@ struct scheduler {
 
 extern _Thread_local worker_t *current_worker;
 void worker_init_current(worker_t *worker);
-void worker_push(worker_t *worker, fiber_t *fiber);
-fiber_t worker_pop(worker_t *worker, fiber_t *fiber);
+bool worker_push(worker_t *worker, fiber_t *fiber);
+fiber_t *worker_pop(worker_t *worker);
 
 bool scheduler_init(scheduler_t *sched, uint32_t n_workers);
 bool scheduler_run(scheduler_t *sched);
 void scheduler_destroy(scheduler_t *sched);
 
-void global_push(scheduler_t *sched, fiber_t *fiber);
+bool global_push(scheduler_t *sched, fiber_t *fiber);
 fiber_t *global_pop(scheduler_t* sched);
 
 fiber_t *fiber_spawn_in(scheduler_t *sched, task_t task);

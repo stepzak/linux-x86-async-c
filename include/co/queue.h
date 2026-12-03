@@ -199,21 +199,21 @@ static inline void spmc_lfq_destroy_impl(void *spmc_lfq, void (*dtor)(void *), s
 
 #define spmc_lfq_push(q, el, fb, ctx) ( \
     (void)sizeof(1 ? (el) : (const typeof(*(q))*)0), \
-    spmc_lfq_push_impl((q), (el), sizeof(*(q)), (fb), (ctx)) \
+    spmc_lfq_push_impl((void*)(q), (el), sizeof(*(q)), (fb), (ctx)) \
 )
 
 #define spmc_lfq_pop_into(q, out_par) ( \
     (void)sizeof(1 ? (out_par) : (typeof(*(q))*)0), \
-    spmc_lfq_pop_impl((q), sizeof(*(q)), (out_par)) \
+    spmc_lfq_pop_impl((void*)(q), sizeof(*(q)), (out_par)) \
 )
 
 #define spmc_lfq_steal_into(dest_q, src_q, out_par) ( \
     (void)((dest_q) == (src_q)), \
     (void)sizeof(1 ? (out_par) : (typeof(*(dest_q))*)0), \
-    spmc_lfq_steal_impl((dest_q), (src_q), sizeof(*(dest_q)), (out_par)) \
+    spmc_lfq_steal_impl((void*)(dest_q), (void*)(src_q), sizeof(*(dest_q)), (out_par)) \
 )
 
 #define spmc_lfq_destroy(q, dtor) \
-    (spmc_lfq_destroy_impl((q), (dtor), sizeof(*(q))))
+    (spmc_lfq_destroy_impl((void*)(q), (dtor), sizeof(*(q))))
 
 #endif // QUEUE_H

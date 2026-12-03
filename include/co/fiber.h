@@ -5,6 +5,7 @@
 #include "task.h"
 
 #define JOINER_DONE ((fiber_t*)0x1)
+#define JOINER_DETACHED ((fiber_t*)0x2)
 
 typedef enum {
     FIBER_READY = 0,
