@@ -1,6 +1,0 @@
-#ifndef LINUX_X86_ASYNC_C_LIBRARY_H
-#define LINUX_X86_ASYNC_C_LIBRARY_H
-
-void hello(void);
-
-#endif //LINUX_X86_ASYNC_C_LIBRARY_H

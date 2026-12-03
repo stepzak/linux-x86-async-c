@@ -8,7 +8,6 @@
 #include <stddef.h>
 #include <stdalign.h>
 #include <stdlib.h>
-#include <stdbit.h>
 #include "unlikely.h"
 
 #define CACHE_LINE_SIZE 64
@@ -29,9 +28,14 @@ typedef struct spmc_lfq_header_t {
 #define spmc_lfq_size(q)   ( spmc_lfq_header(q)->size )
 
 static inline size_t spmc_next_pow2(size_t x) {
-    if (x <= 1) return 1;
-    if (x > (1ULL << 30)) return 0;
-    return stdc_bit_ceil(x);
+    if (x == 0) return 1;
+    x--;
+    x |= x >> 1;
+    x |= x >> 2;
+    x |= x >> 4;
+    x |= x >> 8;
+    x |= x >> 16;
+    return x + 1;
 }
 
 static inline void* spmc_lfq_create_impl(size_t size, size_t el_size) {
@@ -193,7 +197,7 @@ static inline void spmc_lfq_destroy_impl(void *spmc_lfq, void (*dtor)(void *), s
 }
 
 #define spmc_lfq_create(T, size) ({ \
-    static_assert(sizeof(T) <= sizeof(uintptr_t), "spmc_lfq: T must fit in uintptr_t (use T* for larger types)"); \
+    _Static_assert(sizeof(T) <= sizeof(uintptr_t), "spmc_lfq: T must fit in uintptr_t (use T* for larger types)"); \
     (T*) spmc_lfq_create_impl(spmc_next_pow2(size), sizeof(T)); \
 })
 

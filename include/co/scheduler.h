@@ -8,8 +8,7 @@
 #include "queue.h"
 #include "fiber.h"
 
-
-typedef struct scheduler scheduler_t;
+#define WORKER_QUEUE_CAP 256
 
 typedef struct worker {
     alignas(CACHE_LINE_SIZE) char _pad;
@@ -32,7 +31,7 @@ typedef struct worker {
     fiber_t *pinned_tail;
 
     scheduler_t *sched;
-    pthread_t *os_thread;
+    pthread_t os_thread;
 } worker_t;
 
 struct scheduler {

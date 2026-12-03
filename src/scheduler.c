@@ -3,11 +3,15 @@
 #include "co/queue.h"
 #include "co/spin.h"
 #include "co/stack_pool.h"
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define GLOBAL_TICKS 61
+
+_Thread_local worker_t *current_worker = NULL;
 
 void worker_init_current(worker_t *worker) {
     current_worker = worker;
@@ -93,7 +97,9 @@ bool worker_push(worker_t *worker, fiber_t *fiber) {
     }
     bool ok = spmc_lfq_push(worker->queue, &fiber, global_push_trampoline, worker->sched);
     if (ok && atomic_load_explicit(&worker->sched->idle_workers, memory_order_acquire) > 0) {
+        pthread_mutex_lock(&worker->sched->sleep_mtx);
         pthread_cond_signal(&worker->sched->sleep_cv);
+        pthread_mutex_unlock(&worker->sched->sleep_mtx);
     }
     return ok;
 }
@@ -253,11 +259,93 @@ void fiber_wake(fiber_t *target) {
         cpu_relax();
     }
 
-    atomic_store_explicit(&target->status, memory_order_release, FIBER_READY);
-    if (current_worker != NULL && target->pinned_worker_id < 0) {
+    atomic_store_explicit(&target->status, FIBER_READY, memory_order_release);
+    if (target->pinned_worker_id >= 0) {
+        if (current_worker != NULL && current_worker->id == (uint32_t)target->pinned_worker_id) {
+            worker_push(current_worker, target);
+        } else {
+            worker_push_pinned_remote(target->sched->workers[target->pinned_worker_id], target);
+        }
+    } else if (current_worker != NULL) {
         worker_push(current_worker, target);
     } else {
-        worker_push_pinned_remote(target->sched->workers[target->pinned_worker_id], target);
+        global_push(target->sched, target);
     }
 }
 
+static void* worker_thread(void *arg) {
+    worker_t *w = (worker_t*) arg;
+    worker_init_current(w);
+
+    task_t task = { .func = (task_func_t)idle_loop };
+
+    w->idle_fiber = fiber_create_in(w->sched, task);
+    atomic_fetch_sub_explicit(&w->sched->active_fibers, 1, memory_order_release);
+
+    w->is_running = true;
+    w->current_fiber = w->idle_fiber;
+    co_switch(&w->main_rsp, w->idle_fiber->rsp);
+    stack_free(w->idle_fiber->stack_base);
+    free(w->idle_fiber);
+    return NULL;
+}
+
+/// USED ONLY BEFORE RUNTIME STARTS
+static void worker_destory(worker_t *worker) {
+    if (unlikely(!worker)) return;
+
+    spmc_lfq_destroy(worker->queue, NULL);
+    free(worker);
+}
+
+bool scheduler_init(scheduler_t *sched, uint32_t n_workers) {
+    memset(sched, 0, sizeof(*sched));
+    sched->n_workers = n_workers;
+    atomic_flag_clear(&sched->g_lock);
+    pthread_mutex_init(&sched->sleep_mtx, NULL);
+    pthread_cond_init(&sched->sleep_cv, NULL);
+
+    sched->workers = calloc(n_workers, sizeof(worker_t*));
+    if (unlikely(!sched->workers)) {
+        errno = ENOMEM;
+        return false;
+    }
+    for (uint32_t i = 0; i < n_workers; i++) {
+        worker_t *w = aligned_alloc(CACHE_LINE_SIZE, sizeof(worker_t));
+        if (unlikely(!w)) {
+            for(uint32_t j = 0; j < i; j++) {
+                worker_destory(sched->workers[j]);
+            }
+            free(sched->workers);
+            errno = ENOMEM;
+            return false;
+        }
+        memset(w, 0, sizeof(*w));
+        w->id = i;
+        w->sched = sched;
+        w->rng_state = i + 1;
+        w->queue = spmc_lfq_create(fiber_t*, WORKER_QUEUE_CAP);
+        if (unlikely(!w->queue)) {
+            for(uint32_t j = 0; j <= i; j++) {
+                worker_destory(sched->workers[j]);
+            }
+            free(sched->workers);
+
+            errno = ENOMEM;
+            return false;
+        }
+        sched->workers[i] = w;
+    }
+    return true;
+} 
+
+bool scheduler_run(scheduler_t *sched) {
+    for (uint32_t i = 1; i < sched->n_workers; ++i) {
+        pthread_create(&sched->workers[i]->os_thread, NULL, worker_thread, sched->workers[i]);
+    }
+    worker_thread(sched->workers[0]);
+    for (uint32_t i = 1; i < sched->n_workers; ++i) {
+        pthread_join(sched->workers[i]->os_thread, NULL);
+    }
+    return true;
+}

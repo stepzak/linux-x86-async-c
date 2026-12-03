@@ -27,7 +27,7 @@ struct fiber_t {
     _Atomic(fiber_status_t) status;
 
     int32_t pinned_worker_id; //-1 = no pin
-    
+
     task_t task;
 
     void *wait_handle;
@@ -41,7 +41,8 @@ struct fiber_t {
 
 extern void co_switch(void** old_sp, void* new_sp);
 
-fiber_t *fiber_spawn(task_t task);
-fiber_t *fiber_spawn_pinned(task_t task);
+fiber_t *fiber_create(task_t task);
+fiber_t *fiber_create_pinned(task_t task);
+fiber_t *fiber_create_in(scheduler_t *sched, task_t task);
 
 #endif //FIBER_H

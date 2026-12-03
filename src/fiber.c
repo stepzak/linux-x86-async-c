@@ -70,3 +70,7 @@ fiber_t *fiber_spawn_in(scheduler_t *sched, task_t task) {
     if (f) global_push(sched, f);
     return f;
 }
+
+fiber_t *fiber_create_in(scheduler_t *sched, task_t task) {
+    return fiber_create_inner(sched, task, false);
+}
