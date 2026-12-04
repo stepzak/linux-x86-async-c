@@ -12,7 +12,8 @@ typedef enum {
     FIBER_RUNNING,
     FIBER_WAITING,
     FIBER_DONE,
-    FIBER_IDLE
+    FIBER_IDLE,
+    FIBER_PARKING
 } fiber_status_t;
 
 
@@ -37,6 +38,7 @@ struct fiber_t {
     scheduler_t *sched;
 
     fiber_t *next; //global queue
+    uint32_t revents;
 };
 
 extern void co_switch(void** old_sp, void* new_sp);

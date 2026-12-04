@@ -49,6 +49,7 @@ struct scheduler {
 
     int epoll_fd;
     int wake_event_fd;
+    _Atomic(bool) is_polling;
 };
 
 extern _Thread_local worker_t *current_worker;
