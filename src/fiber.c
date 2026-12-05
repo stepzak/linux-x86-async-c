@@ -136,6 +136,11 @@ void fiber_prepare_park(void) {
     atomic_store_explicit(&f->status, FIBER_PARKING, memory_order_release);
 }
 
+void fiber_cancel_park(void) {
+    fiber_t *f = worker_current()->current_fiber;
+    atomic_store_explicit(&f->status, FIBER_RUNNING, memory_order_release);
+}
+
 void fiber_park(void) {
     worker_t *w = worker_current();
     fiber_switch(w->current_fiber, w->idle_fiber);

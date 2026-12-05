@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.30)
-project(linux_x86_async_c VERSION 0.3.0 DESCRIPTION "A cooperative fiber runtime for Linux x86-64" LANGUAGES C ASM)
+project(linux_x86_async_c VERSION 0.4.0 DESCRIPTION "A cooperative fiber runtime for Linux x86-64" LANGUAGES C ASM)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
         OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"

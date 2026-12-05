@@ -6,6 +6,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
+#include "co/fiber.h"
+
+#define IO_NULL (fiber_t*)0
+#define IO_READY (fiber_t*)1
 
 /**
  * Single-owner descriptor wrapper. Use one wrapper per fd and do not copy it

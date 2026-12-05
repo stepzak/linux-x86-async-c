@@ -73,4 +73,8 @@ fiber_t *fiber_create_pinned(task_t task);
  */
 fiber_t *fiber_create_in(scheduler_t *sched, task_t task);
 
+
+/* WARNING: SAFE ONLY WHEN FIBER WAS RUNNING BEFORE AND THEN PREPARED TO PARK*/
+void fiber_cancel_park(void);
+
 #endif // CO_FIBER_H
