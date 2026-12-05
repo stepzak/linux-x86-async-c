@@ -16,7 +16,6 @@ static inline async_fd_t async_fd_init(int fd) {
     return  (async_fd_t) {.fd = fd, .registered = false};
 }
 
-/* A wrapper has one owner and at most one outstanding wait. Close after wait. */
 int async_fd_close(async_fd_t *afd);
 
 #endif //IO_H

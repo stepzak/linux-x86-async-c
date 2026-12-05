@@ -1,0 +1,1 @@
+/usr/bin/cc -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/test_runtime.dir/link.d CMakeFiles/test_runtime.dir/tests/runtime.c.o -o test_runtime  liblinux_x86_async_c.a -latomic

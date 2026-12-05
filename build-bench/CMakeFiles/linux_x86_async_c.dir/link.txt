@@ -1,0 +1,2 @@
+/usr/bin/ar qc liblinux_x86_async_c.a CMakeFiles/linux_x86_async_c.dir/src/arch/co_switch.s.o CMakeFiles/linux_x86_async_c.dir/src/fiber.c.o CMakeFiles/linux_x86_async_c.dir/src/stack_pool.c.o CMakeFiles/linux_x86_async_c.dir/src/scheduler.c.o CMakeFiles/linux_x86_async_c.dir/src/io.c.o
+/usr/bin/ranlib liblinux_x86_async_c.a

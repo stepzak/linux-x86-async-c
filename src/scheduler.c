@@ -89,7 +89,7 @@ bool worker_push(worker_t *worker, fiber_t *fiber) {
         scheduler_notify(worker->sched);
         return true;
     }
-    /* Only the owner may produce into an SPMC queue. */
+
     if (worker_current() != worker) return global_push(worker->sched, fiber);
     if (!worker->next) worker->next = fiber;
     else if (!spmc_lfq_push(worker->queue, &fiber, global_push_trampoline, worker->sched)) return false;
@@ -170,7 +170,7 @@ static void epoll_loop(scheduler_t *sched, int timeout) {
             while (result < 0 && errno == EINTR);
             continue;
         }
-        /* Tokens allow canceled waits and stale epoll batches to be discarded. */
+
         pthread_mutex_lock(&sched->io_mtx);
         for (io_wait_t *wait = sched->io_waits; wait; wait = wait->next) {
             if (wait->token == events[i].data.u64) {
@@ -185,7 +185,7 @@ static void epoll_loop(scheduler_t *sched, int timeout) {
 
 static void finish_fiber(scheduler_t *sched, fiber_t *f) {
     atomic_fetch_sub_explicit(&sched->active_fibers, 1, memory_order_acq_rel);
-    /* Publishing DONE transfers ownership: do not touch f afterwards. */
+
     fiber_t *waiter = atomic_exchange_explicit(&f->joiner, JOINER_DONE, memory_order_acq_rel);
     if (waiter == JOINER_DETACHED) fiber_release(f);
     else if (waiter) fiber_wake(waiter);
