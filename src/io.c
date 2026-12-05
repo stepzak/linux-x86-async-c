@@ -15,9 +15,9 @@
 #define IO_ROOT_COUNT (1u << (31u - IO_LEAF_BITS - IO_MIDDLE_BITS))
 #define IO_PAGE_COUNT (1u << IO_LEAF_BITS)
 #define IO_PAGE_MASK (IO_PAGE_COUNT - 1u)
+#define IO_GENERATION_MAX (UINT64_MAX >> IO_FD_BITS)
 #define IO_FD_BITS 31u
 #define IO_FD_MASK ((UINT64_C(1) << IO_FD_BITS) - 1)
-#define IO_GENERATION_MAX (UINT64_MAX >> IO_FD_BITS)
 
 struct io_slot {
     pthread_mutex_t mtx;
@@ -96,6 +96,67 @@ fail: {
 static uint64_t io_pack_tag(unsigned fd, uint64_t gen) {
     return (gen << IO_FD_BITS) | fd;
 }
+
+void io_deliver(scheduler_t *sched, uint64_t u64_val, uint32_t events) {
+    unsigned fd = (unsigned)(u64_val & IO_FD_MASK);
+    uint64_t gen = u64_val >> IO_FD_BITS;
+
+    struct io_slot *slot = slot_lookup(sched, fd, false);
+    if (!slot) return;
+
+    pthread_mutex_lock(&slot->mtx);
+    if (atomic_load_explicit(&slot->owner, memory_order_relaxed) == NULL || slot->generation != gen) {
+        pthread_mutex_unlock(&slot->mtx);
+        return;
+    }
+
+    if (events & (EPOLLERR | EPOLLHUP)) {
+        atomic_fetch_or_explicit(&slot->err_events, events & (EPOLLERR | EPOLLHUP), memory_order_release);
+
+        fiber_t *reader = atomic_load_explicit(&slot->reader, memory_order_acquire);
+        if (reader > IO_READY &&
+            atomic_compare_exchange_strong_explicit(&slot->reader, &reader, NULL,
+                                                    memory_order_acq_rel, memory_order_relaxed)) {
+            fiber_wake(reader);
+        }
+
+        fiber_t *writer = atomic_load_explicit(&slot->writer, memory_order_acquire);
+        if (writer > IO_READY &&
+            atomic_compare_exchange_strong_explicit(&slot->writer, &writer, NULL,
+                                                    memory_order_acq_rel, memory_order_relaxed)) {
+            fiber_wake(writer);
+        }
+
+        pthread_mutex_unlock(&slot->mtx);
+        return;
+    }
+
+    if (events & (EPOLLIN | EPOLLRDHUP)) {
+        if (events & EPOLLRDHUP) {
+            atomic_fetch_or_explicit(&slot->err_events, EPOLLRDHUP, memory_order_release);
+        }
+        fiber_t *prev = atomic_exchange_explicit(&slot->reader, IO_READY, memory_order_acq_rel);
+        if (prev > IO_READY) {
+            fiber_t *expected = prev;
+            atomic_compare_exchange_strong_explicit(&slot->reader, &expected, NULL,
+                                                    memory_order_acq_rel, memory_order_relaxed);
+            fiber_wake(prev);
+        }
+    }
+
+    if (events & EPOLLOUT) {
+        fiber_t *prev = atomic_exchange_explicit(&slot->writer, IO_READY, memory_order_acq_rel);
+        if (prev > IO_READY) {
+            fiber_t *expected = prev;
+            atomic_compare_exchange_strong_explicit(&slot->writer, &expected, NULL,
+                                                    memory_order_acq_rel, memory_order_relaxed);
+            fiber_wake(prev);
+        }
+    }
+
+    pthread_mutex_unlock(&slot->mtx);
+}
+
 
 uint32_t co_wait_fd(async_fd_t *afd, uint32_t events, bool *is_ok) {
     if (is_ok) *is_ok = false;

@@ -223,6 +223,8 @@ An explicit `fiber_wake` can interrupt the wait; absent a readiness event, this
 returns zero with `errno = EINTR`. Closing an actively waited wrapper returns
 `-1` with `errno = EBUSY`.
 
+> WARNING: read and write operations must be done until `EAGAIN` or `EWOULDBLOCK` as `co_wait_fd` uses `EPOLLET`
+
 ## Custom parking protocol
 
 For a synchronization primitive, the waiting fiber must perform this sequence:
