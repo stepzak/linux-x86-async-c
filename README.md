@@ -255,18 +255,3 @@ boundaries, validation, and all command-line options.
 | `tests/` | Lifecycle, concurrency, error-cleanup, I/O, and stack-pool checks. |
 | `benchmarks/` | Runtime microbenchmarks and log parsing/hashing workload. |
 | `cmake/` | Installed-package configuration template. |
-
-## Release workflow
-
-Build and test the standalone project and a consumer before making a release.
-Update the project version in `CMakeLists.txt`, commit the intended source and
-documentation changes, and create an annotated tag:
-
-```bash
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin HEAD
-git push origin v0.1.0
-```
-
-Configure `origin` with the actual repository URL before pushing. Generated build
-directories and compiled artifacts are excluded by `.gitignore`.
