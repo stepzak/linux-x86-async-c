@@ -1,3 +1,4 @@
+#include "co/queue.h"
 #define _POSIX_C_SOURCE 200809L
 #include "co/scheduler.h"
 #include <errno.h>
@@ -34,7 +35,7 @@ typedef struct {
 } totals_t;
 
 typedef struct {
-    const record_t *records;
+    _Alignas(CACHE_LINE_SIZE) const record_t *records;
     size_t begin;
     size_t end;
     totals_t totals;

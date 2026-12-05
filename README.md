@@ -177,6 +177,11 @@ int main(void) {
 - `scheduler_destroy` must run after `scheduler_run` returns and after external
   threads stop accessing the runtime. It releases remaining fiber handles and
   runtime resources. It does not free borrowed arguments or result buffers.
+- Worker startup failures can be retried. A fatal epoll polling error stops all
+  workers and detaches I/O wrappers without closing their descriptors. Close the
+  descriptors you own, then destroy and reinitialize the scheduler before another
+  run. Suspended callbacks are not resumed or unwound on this error; application
+  resources held by them still require application cleanup.
 
 Struct definitions are exposed for allocation and scheduler integration. Treat
 runtime-managed fields as implementation details and use the documented APIs.
@@ -198,8 +203,20 @@ async_fd_close(&fd);
 
 `co_wait_fd` waits for readiness; it does not read or write data. Use a single
 owner for each wrapper and at most one outstanding wait per underlying fd.
-Keep the wrapper and descriptor alive until the wait returns. The wrapper does
-not set `O_NONBLOCK`; open or configure the descriptor in nonblocking mode.
+Keep one stable wrapper per fd. The first wait uses `EPOLL_CTL_ADD`; subsequent
+waits use `EPOLL_CTL_MOD` to rearm `EPOLLONESHOT`. The kernel registration remains
+after each wait, including an explicit interruption. `async_fd_close` removes it
+with `EPOLL_CTL_DEL` and then closes the descriptor. Close registered wrappers
+before destroying their scheduler; do not copy them or close their fd directly.
+Readiness lookup uses a sparse fd table with stable slots and a separate mutex
+per fd. Table pages are allocated lazily and retained until scheduler destruction;
+existing slots require neither allocation nor a global I/O lock. Each event holds
+the fd and a 33-bit generation, checked under the slot lock together with waiter
+delivery. Generations advance on each wait attempt that reaches registration,
+including after close and fd reuse; exhausted slots return `EOVERFLOW` rather
+than wrapping and accepting an old event.
+The wrapper does not set `O_NONBLOCK`; open or configure the descriptor in
+nonblocking mode.
 Error/hangup events are returned in the event mask. On failure, the return value
 is zero, `*is_ok` is false when supplied, and `errno` describes the error.
 An explicit `fiber_wake` can interrupt the wait; absent a readiness event, this

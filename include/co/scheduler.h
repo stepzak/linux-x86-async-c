@@ -61,9 +61,7 @@ struct scheduler {
     bool initialized;        /**< Base synchronization objects permit cleanup. */
     bool start_workers;      /**< Startup gate; protected by sleep_mtx. */
     bool abort_start;        /**< Startup cancellation; protected by sleep_mtx. */
-    pthread_mutex_t io_mtx;  /**< Protects wait registrations and event delivery. */
-    struct io_wait *io_waits;
-    uint64_t io_token;       /**< Unique registration ID; protected by io_mtx. */
+    struct io_table *io;     /**< Stable fd slots, each with its own lock. */
 };
 
 /** TLS runtime state. Prefer worker_current() when reading it from tasks. */
@@ -96,12 +94,16 @@ bool scheduler_init(scheduler_t *sched, uint32_t n_workers);
  * External producers must coordinate with completion at active_fibers == 0.
  * Returns false with errno on initialization/startup/polling errors or EBUSY
  * for a nested/concurrent run. The scheduler may be run again after success.
+ * Startup failures can be retried. A fatal polling error detaches I/O wrappers
+ * without closing their descriptors; destroy and reinitialize before running
+ * again. Suspended callbacks are not unwound or resumed on that error.
  */
 bool scheduler_run(scheduler_t *sched);
 
 /**
  * Release runtime resources and remaining fiber handles, not borrowed buffers.
- * Call after the run and after all external access stops. A repeated destroy
+ * Call after the run, after all external access stops, and after closing
+ * registered async_fd_t wrappers. A repeated destroy
  * after successful cleanup is harmless. A running scheduler is left intact
  * with errno set to EBUSY; this function does not request shutdown.
  */

@@ -8,12 +8,16 @@
 #include <unistd.h>
 
 /**
- * Single-owner descriptor wrapper. Keep it alive during a wait and do not copy
- * an actively waited wrapper. Fields are managed by the I/O API.
+ * Single-owner descriptor wrapper. Use one wrapper per fd and do not copy it
+ * after registration. Close it before destroying its scheduler. Fields are
+ * managed by the I/O API.
  */
 typedef struct async_fd_t {
     int fd;
-    bool registered; /**< True only during an outstanding readiness wait. */
+    bool registered; /**< Epoll registration persists until async_fd_close. */
+    bool waiting;    /**< True only during an outstanding readiness wait. */
+    struct scheduler *sched; /**< Borrowed registration owner, valid until close. */
+    struct io_slot *slot; /**< Stable scheduler-owned slot; managed internally. */
 } async_fd_t;
 
 /**
@@ -25,19 +29,26 @@ typedef struct async_fd_t {
  * Returns the event mask, including possible EPOLLERR/EPOLLHUP. On error returns
  * zero, writes false to is_ok if non-NULL, and sets errno. EBUSY means another
  * wait owns the fd; EINTR means an explicit wake delivered no readiness event.
+ * The first wait registers the fd; later waits rearm it with EPOLL_CTL_MOD.
+ * EBUSY also reports an fd registered through a different wrapper.
  * The wrapper/descriptor must not be closed or modified while waiting.
+ * Close through async_fd_close before destroying the registration's scheduler.
+ * A fatal scheduler polling error detaches the wrapper without closing its fd.
+ * EOVERFLOW means the fd slot has exhausted its non-reusable event generations.
  */
 uint32_t co_wait_fd(async_fd_t *afd, uint32_t events, bool *is_ok);
 
 /** Wrap an existing fd without changing its flags or registering it with epoll. */
 static inline async_fd_t async_fd_init(int fd) {
-    return (async_fd_t){.fd = fd, .registered = false};
+    return (async_fd_t){.fd = fd};
 }
 
 /**
- * Close and invalidate an idle wrapper. Returns close(2)'s result, or -1 with
- * EBUSY for an outstanding wait (leaving it intact), or EINVAL for NULL.
- * An actual close attempt sets fd to -1 even if close reports an error.
+ * Deregister, close, and invalidate an idle wrapper. Returns close(2)'s result,
+ * or -1 with EBUSY for an outstanding wait or EINVAL for NULL. Unexpected
+ * deregistration errors leave the wrapper intact so the caller may retry.
+ * An actual close attempt invalidates the wrapper even if close reports an error.
+ * The registration's scheduler must still be alive; the call may be outside a fiber.
  */
 int async_fd_close(async_fd_t *afd);
 

@@ -5,14 +5,12 @@
 
 #include "co/scheduler.h"
 
-/* Lives on the waiting fiber's stack. io_mtx protects lookup/removal so a poller
- * cannot retain a pointer after co_wait_fd returns and the stack is reused. */
-typedef struct io_wait {
-    struct io_wait *next;
-    fiber_t *fiber;
-    uint64_t token;
-    int fd;
-} io_wait_t;
+/* Stable I/O storage outlives every epoll batch and suspended fiber. */
+bool io_table_init(scheduler_t *sched);
+void io_table_destroy(scheduler_t *sched);
+/* Only after all workers stop: detach wrappers before stacks can be freed. */
+void io_abort(scheduler_t *sched);
+void io_deliver(scheduler_t *sched, uint64_t token, uint32_t events);
 
 /* Advance the notification generation and wake sleeping/polling workers. */
 void scheduler_notify(scheduler_t *sched);

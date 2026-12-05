@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.30)
-project(linux_x86_async_c VERSION 0.1.0 DESCRIPTION "A cooperative fiber runtime for Linux x86-64" LANGUAGES C ASM)
+project(linux_x86_async_c VERSION 0.2.0 DESCRIPTION "A cooperative fiber runtime for Linux x86-64" LANGUAGES C ASM)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
         OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
@@ -88,7 +88,15 @@ if(CO_BUILD_TESTS)
         add_executable(test_stack_pool tests/stack_pool.c)
         target_link_libraries(test_stack_pool PRIVATE co::co)
         add_test(NAME stack_pool COMMAND test_stack_pool)
-        set_tests_properties(runtime_single runtime_multi runtime_failures stack_pool PROPERTIES TIMEOUT 30)
+
+        add_executable(test_io_registration tests/io_registration.c)
+        target_link_libraries(test_io_registration PRIVATE co::co)
+        target_link_options(test_io_registration PRIVATE
+            -Wl,--wrap=epoll_ctl -Wl,--wrap=epoll_wait -Wl,--wrap=calloc)
+        add_test(NAME io_registration_single COMMAND test_io_registration 1)
+        add_test(NAME io_registration_multi COMMAND test_io_registration 4)
+        set_tests_properties(runtime_single runtime_multi runtime_failures stack_pool
+            io_registration_single io_registration_multi PROPERTIES TIMEOUT 30)
     endif()
 endif()
 

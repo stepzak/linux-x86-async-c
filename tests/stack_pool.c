@@ -1,4 +1,3 @@
-#define _POSIX_C_SOURCE 200809L
 #include "co/stack_pool.h"
 #include <pthread.h>
 #include <stdint.h>
@@ -16,7 +15,6 @@ static size_t find_stack(void *stack, void *const *stacks, size_t count) {
 }
 
 static void partial_refill(void) {
-    /* The global pool has fewer entries than a normal refill batch. */
     enum { COUNT = 3 };
     void *original[COUNT], *allocated[COUNT];
     for (size_t i = 0; i < COUNT; ++i) {
@@ -42,7 +40,6 @@ static void overflow_and_reuse(void) {
         original[i] = stack_alloc();
         CHECK(original[i]);
         uint64_t marker = i + 1;
-        /* Intrusive links may overwrite the first pointer-sized word. */
         memcpy((char *)original[i] + sizeof(void *), &marker, sizeof(marker));
     }
     for (size_t i = 0; i < COUNT; ++i) stack_free(original[i]);
@@ -58,7 +55,6 @@ static void overflow_and_reuse(void) {
     for (size_t i = 0; i < COUNT; ++i) stack_free(reused[i]);
     stack_cache_flush();
     stack_cache_flush();
-    /* Every allocation must return to the global pool exactly once. */
     for (size_t i = 0; i < COUNT; ++i) {
         reused[i] = g_stack_pool_pop();
         CHECK(find_stack(reused[i], original, COUNT) < COUNT);
@@ -92,7 +88,6 @@ static void *concurrent_reuse(void *arg) {
             memcpy((char *)stacks[i] + FIBER_STACK_SIZE - sizeof(marker), &marker, sizeof(marker));
         }
         synchronize();
-        /* All threads hold live allocations: duplicate ownership corrupts a marker. */
         for (size_t i = 0; i < HELD; ++i) {
             uint64_t first, last;
             memcpy(&first, (char *)stacks[i] + sizeof(void *), sizeof(first));

@@ -1,4 +1,3 @@
-/* Example: borrow stack-local inputs, submit a child, and join before returning. */
 #include <co/scheduler.h>
 #include <stdio.h>
 

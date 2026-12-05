@@ -53,7 +53,6 @@ static void fiber_trampoline(void) {
     fiber_finish_first_switch(f);
     run_task(&f->task);
     atomic_store_explicit(&f->status, FIBER_DONE, memory_order_release);
-    /* The callback may have migrated: its original worker is no longer valid. */
     fiber_switch(f, worker_current()->idle_fiber);
     abort();
 }
@@ -72,7 +71,6 @@ static fiber_t *fiber_create_inner(scheduler_t *sched, task_t task, bool pin) {
     }
     uintptr_t top = ((uintptr_t)fiber->stack_base + FIBER_STACK_SIZE) & ~(uintptr_t)0xF;
 
-    /* Six pops and ret leave rsp % 16 == 8, as required at a System V C entry. */
     uint64_t *rsp = (uint64_t *)(top - (NREGISTERS + 2) * sizeof(void *));
     for (int i = 0; i < NREGISTERS; ++i) rsp[i] = 0;
     rsp[NREGISTERS] = (uintptr_t)fiber_trampoline;
@@ -156,7 +154,6 @@ void *fiber_join(fiber_t *target) {
     if (target == f) { errno = EDEADLK; return NULL; }
     fiber_prepare_park();
     fiber_t *expected = NULL;
-    /* Register only after PARKING is visible, so completion cannot lose a wake. */
     if (atomic_compare_exchange_strong_explicit(&target->joiner, &expected, f,
                                                memory_order_acq_rel, memory_order_acquire)) {
         fiber_park();
@@ -187,7 +184,6 @@ void fiber_wake(fiber_t *target) {
                                                  memory_order_acq_rel, memory_order_acquire)) break;
     }
 
-    /* The old worker must save rsp before an early-woken fiber can be enqueued. */
     if (status == FIBER_PARKING) return;
     worker_t *w = worker_current();
     if (target->pinned_worker_id >= 0) {
