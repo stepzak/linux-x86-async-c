@@ -10,5 +10,7 @@ void g_stack_pool_push(void *stack);
 void *g_stack_pool_pop(void);
 void *stack_alloc(void);
 void stack_free(void *base);
+void stack_cache_flush(void);
+void stack_pool_trim(void);
 
 #endif //STACK_POOL_H

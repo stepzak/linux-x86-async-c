@@ -37,6 +37,11 @@ struct fiber_t {
 
     scheduler_t *sched;
 
+    fiber_t *all_prev;
+    fiber_t *all_next;
+    void *asan_fake_stack;
+    void *tsan_fiber;
+
     fiber_t *next; //global queue
     uint32_t revents;
 };

@@ -20,11 +20,12 @@ void root_fn(void *arg, void *res_ptr) {
 
 int main(void) {
     scheduler_t sched;
-    scheduler_init(&sched, 4);
+    if (!scheduler_init(&sched, 4)) return 1;
 
     fiber_t *root = fiber_spawn_in(&sched, (task_t){ .func = root_fn });
-    atomic_store(&root->joiner, JOINER_DETACHED);
+    if (!root || !fiber_detach(root)) { scheduler_destroy(&sched); return 1; }
 
-    scheduler_run(&sched);
-    return 0;
+    bool ok = scheduler_run(&sched);
+    scheduler_destroy(&sched);
+    return ok ? 0 : 1;
 }

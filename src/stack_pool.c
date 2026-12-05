@@ -53,3 +53,13 @@ void stack_free(void *base) {
     }
     g_stack_pool_push(base);
 }
+void stack_cache_flush(void) {
+    while (local_stack_pool_count > 0) {
+        g_stack_pool_push(local_stack_pool[--local_stack_pool_count]);
+    }
+}
+
+void stack_pool_trim(void) {
+    void *stack;
+    while ((stack = g_stack_pool_pop()) != NULL) free(stack);
+}
