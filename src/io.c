@@ -26,9 +26,12 @@ uint32_t co_wait_fd(async_fd_t *afd, uint32_t events, bool *is_ok) {
         errno = EOVERFLOW;
         return 0;
     }
+    /* Never reuse a token: stale events must not refer to a new wait at the
+     * same stack address, descriptor number, or fiber address. */
     wait.token = ++sched->io_token;
     struct epoll_event event = {.events = events | EPOLLONESHOT, .data.u64 = wait.token};
     f->revents = 0;
+    /* The poller may observe readiness as soon as epoll_ctl succeeds. */
     fiber_prepare_park();
     int result = epoll_ctl(sched->epoll_fd, EPOLL_CTL_ADD, afd->fd, &event);
     if (result < 0 && errno == EEXIST)

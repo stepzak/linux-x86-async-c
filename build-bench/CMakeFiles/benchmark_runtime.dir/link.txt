@@ -1,1 +1,0 @@
-/usr/bin/cc -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/benchmark_runtime.dir/link.d CMakeFiles/benchmark_runtime.dir/benchmarks/runtime.c.o -o benchmark_runtime  liblinux_x86_async_c.a -latomic

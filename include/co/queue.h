@@ -1,5 +1,15 @@
-#ifndef QUEUE_H
-#define QUEUE_H
+#ifndef CO_QUEUE_H
+#define CO_QUEUE_H
+
+/**
+ * @file queue.h Fixed-capacity single-producer/multiple-consumer queues.
+ * Only the owning worker may push; pop may race with other consumers. A steal
+ * consumes from the source and produces into the caller-owned destination.
+ * Elements must fit in uintptr_t, and the typed macros round capacity up to a
+ * power of two. Use the API rather than indexing the returned storage directly.
+ * Destroy requires exclusive access and does not free pointed-to objects unless
+ * a destructor is supplied. Queue resizing is not supported.
+ */
 
 #include <stdbool.h>
 #include <string.h>
@@ -59,6 +69,8 @@ static inline void* spmc_lfq_create_impl(size_t size, size_t el_size) {
     return ptr->buffer;
 }
 
+/* A full-queue fallback returns true when it has handled the submitted value.
+ * Returning false retries the queue/fallback loop and must eventually progress. */
 typedef bool (*push_fb)(void *spmc_lfq, void *el_buf, size_t el_size, void *ctx);
 
 static inline bool spmc_lfq_push_impl(
@@ -82,6 +94,7 @@ static inline bool spmc_lfq_push_impl(
 
         if (tail - head < capacity) {
             uint32_t idx = tail & mask;
+            /* Publishing tail makes the initialized slot visible to consumers. */
             atomic_store_explicit(&header->buffer[idx], word, memory_order_relaxed);
             atomic_store_explicit(&header->tail, tail + 1, memory_order_release);
             return true;
@@ -108,6 +121,7 @@ static inline bool spmc_lfq_pop_impl(void *restrict spmc_lfq, size_t el_size, vo
         if (head == tail) return false;
 
         uint32_t idx = head & mask;
+        /* Copy before claiming head: the producer can reuse a claimed slot. */
         uintptr_t word = atomic_load_explicit(&header->buffer[idx], memory_order_relaxed);
 
         if (atomic_compare_exchange_weak_explicit(
@@ -196,28 +210,33 @@ static inline void spmc_lfq_destroy_impl(void *spmc_lfq, void (*dtor)(void *), s
     free(header);
 }
 
+/** Allocate a typed queue; T must fit in uintptr_t. Returns NULL on failure. */
 #define spmc_lfq_create(T, size) ({ \
     _Static_assert(sizeof(T) <= sizeof(uintptr_t), "spmc_lfq: T must fit in uintptr_t (use T* for larger types)"); \
     (T*) spmc_lfq_create_impl(spmc_next_pow2(size), sizeof(T)); \
 })
 
+/** Copy *el into the queue; fb may handle a full queue, or NULL makes it fail. */
 #define spmc_lfq_push(q, el, fb, ctx) ( \
     (void)sizeof(1 ? (el) : (const typeof(*(q))*)0), \
     spmc_lfq_push_impl((void*)(q), (el), sizeof(*(q)), (fb), (ctx)) \
 )
 
+/** Claim one item into *out_par; false means empty at the observed snapshot. */
 #define spmc_lfq_pop_into(q, out_par) ( \
     (void)sizeof(1 ? (out_par) : (typeof(*(q))*)0), \
     spmc_lfq_pop_impl((void*)(q), sizeof(*(q)), (out_par)) \
 )
 
+/** Steal a batch, return one item, and publish the remainder into the destination. */
 #define spmc_lfq_steal_into(dest_q, src_q, out_par) ( \
     (void)((dest_q) == (src_q)), \
     (void)sizeof(1 ? (out_par) : (typeof(*(dest_q))*)0), \
     spmc_lfq_steal_impl((void*)(dest_q), (void*)(src_q), sizeof(*(dest_q)), (out_par)) \
 )
 
+/** Free storage; dtor receives the address of a copied element, if non-NULL. */
 #define spmc_lfq_destroy(q, dtor) \
     (spmc_lfq_destroy_impl((void*)(q), (dtor), sizeof(*(q))))
 
-#endif // QUEUE_H
+#endif // CO_QUEUE_H

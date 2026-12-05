@@ -7,6 +7,7 @@
 
 #define unlikely(x) __builtin_expect(!!(x), 0)
 
+/* The common path touches only TLS. Only batch transfers acquire g_pool_lock. */
 static _Thread_local void *local_stack_pool[LOCAL_STACK_CACHE_SIZE];
 static _Thread_local size_t local_stack_pool_count = 0;
 static void *g_pool_head = NULL;
@@ -27,6 +28,7 @@ static void pool_push_batch(void *const *stacks, size_t count) {
 }
 
 static size_t pool_pop_batch(void **stacks, size_t capacity) {
+    /* Detach up to capacity nodes; a partial refill is valid. */
     while(atomic_flag_test_and_set_explicit(&g_pool_lock, memory_order_acquire)) {
         cpu_relax();
     }
@@ -80,6 +82,7 @@ void stack_pool_trim(void) {
     void *stack = g_pool_head;
     g_pool_head = NULL;
     atomic_flag_clear_explicit(&g_pool_lock, memory_order_release);
+    /* Detached nodes are private; allocator work must not hold the pool lock. */
     while (stack) {
         void *next;
         memcpy(&next, stack, sizeof(void *));

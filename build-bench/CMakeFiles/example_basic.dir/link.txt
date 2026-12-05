@@ -1,1 +1,0 @@
-/usr/bin/cc -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/example_basic.dir/link.d CMakeFiles/example_basic.dir/examples/basic.c.o -o example_basic  liblinux_x86_async_c.a -latomic

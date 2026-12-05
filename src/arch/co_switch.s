@@ -3,6 +3,7 @@
 
 .type co_switch, @function
 co_switch:
+    # Save the System V callee-saved GPRs. The return address is already on stack.
     pushq %rbx
     pushq %rbp
     pushq %r12
@@ -13,6 +14,7 @@ co_switch:
     movq %rsp, (%rdi)
     movq %rsi, %rsp
 
+    # New stacks are synthesized with this same register/return-address layout.
     popq %r15
     popq %r14
     popq %r13

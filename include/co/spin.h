@@ -1,5 +1,7 @@
-#ifndef SPIN_H
-#define SPIN_H
+#ifndef CO_SPIN_H
+#define CO_SPIN_H
+
+/** @file spin.h Architecture-specific pause hint for short lock retry loops. */
 
 #if defined(__i386__) || defined(__x86_64__)
 #include <immintrin.h>
@@ -7,7 +9,8 @@
 #include <stdatomic.h>
 #endif
 
-static void cpu_relax(void) {
+/** Issue a CPU spin hint; this neither yields a fiber nor synchronizes memory. */
+static inline void cpu_relax(void) {
 #if defined(__i386__) || defined(__x86_64__)
     _mm_pause();
 #elif defined(__aarch64__) || (defined(__arm__) && __ARM_ARCH >= 7)
@@ -18,4 +21,4 @@ static void cpu_relax(void) {
 }
 
 
-#endif //SPIN_H
+#endif // CO_SPIN_H

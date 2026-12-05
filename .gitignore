@@ -23,9 +23,23 @@
 .idea/**/libraries
 .vscode
 build
+build-*
 
 # CMake build folders
 cmake-build-*
+/out/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+CMakeUserPresets.json
+
+# Compiled objects and libraries
+*.o
+*.a
+*.so
+*.so.*
 
 # Compilation Database
 compile_commands.json

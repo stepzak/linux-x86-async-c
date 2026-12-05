@@ -1,1 +1,0 @@
-/usr/bin/cc -O3 -DNDEBUG -Wl,--wrap=pthread_create -Wl,--wrap=aligned_alloc -Wl,--dependency-file=CMakeFiles/test_failures.dir/link.d CMakeFiles/test_failures.dir/tests/failures.c.o -o test_failures  liblinux_x86_async_c.a -latomic

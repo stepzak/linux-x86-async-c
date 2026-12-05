@@ -1,1 +1,0 @@
-/usr/bin/cc -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/benchmark_logs.dir/link.d CMakeFiles/benchmark_logs.dir/benchmarks/logs.c.o -o benchmark_logs  liblinux_x86_async_c.a -latomic

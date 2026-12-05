@@ -27,6 +27,8 @@ worker_t *worker_current(void) {
 
 void scheduler_notify(scheduler_t *sched) {
     pthread_mutex_lock(&sched->sleep_mtx);
+    /* Queue publication precedes this generation change. A would-be sleeper
+     * rechecks it under the same mutex after searching for work. */
     ++sched->work_epoch;
     pthread_cond_broadcast(&sched->sleep_cv);
     if (atomic_load_explicit(&sched->is_polling, memory_order_acquire)) {
@@ -90,6 +92,7 @@ bool worker_push(worker_t *worker, fiber_t *fiber) {
         return true;
     }
 
+    /* Remote producers must not write the owner's single-producer queue. */
     if (worker_current() != worker) return global_push(worker->sched, fiber);
     if (!worker->next) worker->next = fiber;
     else if (!spmc_lfq_push(worker->queue, &fiber, global_push_trampoline, worker->sched)) return false;
@@ -98,6 +101,7 @@ bool worker_push(worker_t *worker, fiber_t *fiber) {
 }
 
 fiber_t *worker_pop(worker_t *worker) {
+    /* The inbox is a LIFO stack; reverse the detached batch into FIFO order. */
     fiber_t *batch = atomic_exchange_explicit(&worker->remote_inbox, NULL, memory_order_acquire);
     fiber_t *head = NULL, *tail = batch;
     while (batch) {
@@ -171,6 +175,8 @@ static void epoll_loop(scheduler_t *sched, int timeout) {
             continue;
         }
 
+        /* A token can outlive its registration in an already returned epoll
+         * batch. Lookup under io_mtx discards such events without touching f. */
         pthread_mutex_lock(&sched->io_mtx);
         for (io_wait_t *wait = sched->io_waits; wait; wait = wait->next) {
             if (wait->token == events[i].data.u64) {
@@ -186,6 +192,8 @@ static void epoll_loop(scheduler_t *sched, int timeout) {
 static void finish_fiber(scheduler_t *sched, fiber_t *f) {
     atomic_fetch_sub_explicit(&sched->active_fibers, 1, memory_order_acq_rel);
 
+    /* Publishing JOINER_DONE can let the owner free f immediately. After the
+     * exchange, only the detached branch still has exclusive ownership of f. */
     fiber_t *waiter = atomic_exchange_explicit(&f->joiner, JOINER_DONE, memory_order_acq_rel);
     if (waiter == JOINER_DETACHED) fiber_release(f);
     else if (waiter) fiber_wake(waiter);
@@ -200,6 +208,7 @@ static void idle_loop(void *arg, void *result) {
         pthread_mutex_lock(&sched->sleep_mtx);
         uint64_t epoch = sched->work_epoch;
         pthread_mutex_unlock(&sched->sleep_mtx);
+        /* Keep I/O progressing even when runnable tasks never exhaust queues. */
         if ((w->tick % GLOBAL_TICKS) == 0) {
             bool expected = false;
             if (atomic_compare_exchange_strong(&sched->is_polling, &expected, true)) {
@@ -216,6 +225,8 @@ static void idle_loop(void *arg, void *result) {
             w->current_fiber = w->idle_fiber;
             fiber_status_t status = atomic_load_explicit(&f->status, memory_order_acquire);
             if (status == FIBER_PARKING) {
+                /* Successful publication is our final access: another worker
+                 * may wake, run, join, and release f as soon as WAITING appears. */
                 if (!atomic_compare_exchange_strong_explicit(&f->status, &status, FIBER_WAITING,
                                                              memory_order_acq_rel, memory_order_acquire))
                     worker_push(w, f);
@@ -259,6 +270,7 @@ static void *worker_thread(void *arg) {
     worker_t *w = arg;
     scheduler_t *sched = w->sched;
     pthread_mutex_lock(&sched->sleep_mtx);
+    /* No task may run until all threads were created, or startup was canceled. */
     while (!sched->start_workers) pthread_cond_wait(&sched->sleep_cv, &sched->sleep_mtx);
     bool abort_start = sched->abort_start;
     pthread_mutex_unlock(&sched->sleep_mtx);
@@ -366,6 +378,7 @@ bool scheduler_run(scheduler_t *sched) {
         worker_t *w = sched->workers[i];
         w->idle_fiber = fiber_create_in(sched, (task_t){.func = idle_loop});
         if (!w->idle_fiber) { error = errno; goto cleanup; }
+        /* Idle contexts are registered for cleanup but are not user work. */
         atomic_fetch_sub(&sched->active_fibers, 1);
     }
     for (uint32_t i = 1; i < sched->n_workers; ++i) {
