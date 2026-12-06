@@ -16,8 +16,8 @@
 
 static _Atomic int tracked_fd = -1;
 static _Atomic unsigned adds, mods, dels;
-static _Atomic bool fail_mod, fail_del, inject_stale, stale_injected;
-static _Atomic bool fail_poll, block_mod, mod_blocked, mod_released;
+static _Atomic bool fail_add, fail_del, inject_stale, stale_injected;
+static _Atomic bool fail_poll, block_add, add_blocked, add_released;
 static _Atomic unsigned fail_allocation;
 static _Atomic uint64_t first_token, stale_token;
 static void pause_ms(void);
@@ -39,15 +39,15 @@ int __wrap_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event) {
     if (fd == atomic_load(&tracked_fd)) {
         if (op == EPOLL_CTL_ADD) {
             atomic_fetch_add(&adds, 1);
+            if (atomic_exchange(&fail_add, false)) { errno = EIO; return -1; }
+            if (atomic_exchange(&block_add, false)) {
+                atomic_store(&add_blocked, true);
+                while (!atomic_load(&add_released)) pause_ms();
+            }
             uint64_t empty = 0;
             atomic_compare_exchange_strong(&first_token, &empty, event->data.u64);
         } else if (op == EPOLL_CTL_MOD) {
             atomic_fetch_add(&mods, 1);
-            if (atomic_exchange(&fail_mod, false)) { errno = EIO; return -1; }
-            if (atomic_exchange(&block_mod, false)) {
-                atomic_store(&mod_blocked, true);
-                while (!atomic_load(&mod_released)) pause_ms();
-            }
         } else if (op == EPOLL_CTL_DEL) {
             atomic_fetch_add(&dels, 1);
             if (atomic_exchange(&fail_del, false)) { errno = EIO; return -1; }
@@ -83,20 +83,25 @@ static void expect_readable(async_fd_t *afd) {
 static void repeated_waits(void *arg, void *result) {
     (void)result;
     async_fd_t *afd = arg;
-    for (unsigned i = 0; i < 64; ++i) expect_readable(afd);
-    CHECK(atomic_load(&adds) == 1 && atomic_load(&mods) == 63 && atomic_load(&dels) == 0);
-
-    /* A failed rearm must not lose ownership or leave the fiber parked. */
-    atomic_store(&fail_mod, true);
+    atomic_store(&fail_add, true);
     bool ok = true;
     CHECK(co_wait_fd(afd, EPOLLIN, &ok) == 0 && !ok && errno == EIO);
     CHECK(atomic_load(&worker_current()->current_fiber->status) == FIBER_RUNNING);
-    expect_readable(afd);
+    atomic_store(&adds, 0);
+    for (unsigned i = 0; i < 64; ++i) {
+        expect_readable(afd);
+        uint64_t value, one = 1;
+        CHECK(read(afd->fd, &value, sizeof(value)) == sizeof(value));
+        if (i != 63) CHECK(write(afd->fd, &one, sizeof(one)) == sizeof(one));
+    }
+    CHECK(atomic_load(&adds) == 1 && atomic_load(&mods) == 0 && atomic_load(&dels) == 0);
 
-    /* Even between waits, a second wrapper cannot replace the registration. */
     async_fd_t duplicate = async_fd_init(afd->fd);
     CHECK(co_wait_fd(&duplicate, EPOLLIN, &ok) == 0 && !ok && errno == EBUSY);
+    uint64_t one = 1;
+    CHECK(write(afd->fd, &one, sizeof(one)) == sizeof(one));
     expect_readable(afd);
+
 }
 
 static void one_wait(void *arg, void *result) {
@@ -158,13 +163,12 @@ static void cancelled_wait(void *arg, void *result) {
     CHECK(pthread_join(thread, NULL) == 0);
 
     request.stale = true;
-    atomic_store(&stale_token, atomic_load(&first_token));
+    atomic_store(&stale_token, atomic_load(&first_token) - (UINT64_C(1) << 31));
     CHECK(pthread_create(&thread, NULL, wake_waiter, &request) == 0);
     expect_readable(afd);
     CHECK(pthread_join(thread, NULL) == 0);
     CHECK(atomic_load(&stale_injected));
-    expect_readable(afd);
-    CHECK(atomic_load(&adds) == 1 && atomic_load(&mods) == 2 && atomic_load(&dels) == 0);
+    CHECK(atomic_load(&adds) == 1 && atomic_load(&mods) == 0 && atomic_load(&dels) == 0);
 }
 
 static void reused_fd(void *arg, void *result) {
@@ -192,20 +196,19 @@ static void independent_waiter(void *arg, void *result) {
     atomic_store(&state->completed, true);
 }
 
-static void *release_blocked_mod(void *arg) {
+static void *release_blocked_add(void *arg) {
     struct independent_wait *state = arg;
-    while (!atomic_load(&mod_blocked)) pause_ms();
+    while (!atomic_load(&add_blocked)) pause_ms();
     uint64_t one = 1;
     CHECK(write(state->fd, &one, sizeof(one)) == sizeof(one));
     while (!atomic_load(&state->completed)) pause_ms();
-    atomic_store(&mod_released, true);
+    atomic_store(&add_released, true);
     return NULL;
 }
 
 static void independent_fds(void *arg, void *result) {
     (void)result;
     async_fd_t *afd = arg;
-    expect_readable(afd);
     struct independent_wait state = {.fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
     CHECK(state.fd >= 0);
     fiber_t *child = fiber_create((task_t){.func = independent_waiter, .arg = &state});
@@ -214,9 +217,9 @@ static void independent_fds(void *arg, void *result) {
     CHECK(worker_push(worker_current(), child));
     while (atomic_load(&child->status) != FIBER_WAITING) fiber_yield();
     pthread_t thread;
-    CHECK(pthread_create(&thread, NULL, release_blocked_mod, &state) == 0);
+    CHECK(pthread_create(&thread, NULL, release_blocked_add, &state) == 0);
     /* Hold one fd inside epoll_ctl. Another fd must still deliver and close. */
-    atomic_store(&block_mod, true);
+    atomic_store(&block_add, true);
     expect_readable(afd);
     CHECK(pthread_join(thread, NULL) == 0);
     fiber_join(child);
@@ -230,6 +233,9 @@ static void parallel_waiter(void *arg, void *result) {
     while (!atomic_load(job->start)) fiber_yield();
     for (unsigned i = 0; i < 16; ++i) {
         expect_readable(&job->afd);
+        uint64_t value, one = 1;
+        CHECK(read(job->afd.fd, &value, sizeof(value)) == sizeof(value));
+        if (i != 15) CHECK(write(job->afd.fd, &one, sizeof(one)) == sizeof(one));
         ++job->completed;
     }
     CHECK(async_fd_close(&job->afd) == 0);

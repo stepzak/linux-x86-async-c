@@ -27,10 +27,10 @@ operation, and throughput computed from the median.
 | --- | --- | --- |
 | `yield` | One `fiber_yield()` call | Repeated yields across precreated fibers, plus final completion and joins. Each yield switches to the scheduler and back; `ns/op` includes scheduling overhead. |
 | `spawn` | One child fiber lifecycle | Creation, enqueue, empty task execution, completion, and join. Batches bound the number of live stacks. |
-| `io` | One wait on an already readable `eventfd` | `co_wait_fd`, initial epoll registration and subsequent one-shot rearms, polling, park/wake, and final completion and joins. Deregistration happens at close outside the timer. Fibers and descriptors are created before timing. The counter stays unread, so the fd remains ready. |
+| `io` | One `eventfd` write/wait/read cycle | A write creates readiness, `co_wait_fd` consumes an edge notification, and a read drains the eventfd counter. Includes initial registration, polling, park/wake, and final completion and joins. No one-shot rearms are used. Deregistration happens at close outside the timer; fibers and descriptors are created before timing. |
 
 These are runtime microbenchmarks. `yield` is not a measurement of the assembly
-switch alone. `io` measures waiting on ready descriptors, not network throughput
+switch alone. `io` includes the write/read syscalls needed to create fresh edges, not network throughput
 or the latency of an external device. Report worker count, fiber count,
 iterations, compiler/build, and CPU environment alongside results. Compare runs
 on an otherwise idle machine with identical settings; more workers can add

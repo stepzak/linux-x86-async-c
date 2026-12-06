@@ -6,15 +6,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
-#include "co/fiber.h"
-
-#define IO_NULL (fiber_t*)0
-#define IO_READY (fiber_t*)1
 
 /**
- * Single-owner descriptor wrapper. Use one wrapper per fd and do not copy it
- * after registration. Close it before destroying its scheduler. Fields are
- * managed by the I/O API.
+ * Descriptor wrapper with one lifetime owner. Use one wrapper per fd and do not
+ * copy it after registration. One reader and one writer may wait concurrently;
+ * the owner must coordinate their completion before closing or destroying it.
+ * Close it before destroying its scheduler. Fields are managed by the I/O API.
  */
 typedef struct async_fd_t {
     int fd;
@@ -26,19 +23,21 @@ typedef struct async_fd_t {
 
 /**
  * Suspend the calling task until an epoll event or explicit wake is delivered.
- * events is an epoll mask (for example EPOLLIN); EPOLLONESHOT is added internally.
- * Requires a live descriptor/wrapper and at most one waiter per underlying fd.
+ * events must be EPOLLIN, EPOLLIN | EPOLLRDHUP, or EPOLLOUT. The descriptor is
+ * registered once with EPOLLET for both directions, without EPOLLONESHOT/rearms.
+ * Requires a live nonblocking descriptor and at most one waiter per direction.
  * This function neither sets O_NONBLOCK nor performs a read/write.
  *
  * Returns the event mask, including possible EPOLLERR/EPOLLHUP. On error returns
  * zero, writes false to is_ok if non-NULL, and sets errno. EBUSY means another
  * wait owns the fd; EINTR means an explicit wake delivered no readiness event.
- * The first wait registers the fd; later waits rearm it with EPOLL_CTL_MOD.
+ * Drain reads/writes until EAGAIN before waiting again. Readiness is a hint:
+ * retry I/O after each successful wait, including cached or hangup notifications.
  * EBUSY also reports an fd registered through a different wrapper.
  * The wrapper/descriptor must not be closed or modified while waiting.
  * Close through async_fd_close before destroying the registration's scheduler.
  * A fatal scheduler polling error detaches the wrapper without closing its fd.
- * EOVERFLOW means the fd slot has exhausted its non-reusable event generations.
+ * EOVERFLOW means the fd slot has exhausted its non-reusable registration generations.
  */
 uint32_t co_wait_fd(async_fd_t *afd, uint32_t events, bool *is_ok);
 

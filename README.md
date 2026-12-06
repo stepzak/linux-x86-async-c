@@ -201,20 +201,24 @@ if (ok && (events & EPOLLIN)) {
 async_fd_close(&fd);
 ```
 
-`co_wait_fd` waits for readiness; it does not read or write data. Use a single
-owner for each wrapper and at most one outstanding wait per underlying fd.
-Keep one stable wrapper per fd. The first wait uses `EPOLL_CTL_ADD`; subsequent
-waits use `EPOLL_CTL_MOD` to rearm `EPOLLONESHOT`. The kernel registration remains
-after each wait, including an explicit interruption. `async_fd_close` removes it
+`co_wait_fd` waits for readiness; it does not read or write data. Keep one stable
+wrapper per fd and one owner responsible for its lifetime. One reader and one
+writer may wait concurrently; a second waiter in the same direction gets `EBUSY`.
+The supported masks are `EPOLLIN`, `EPOLLIN | EPOLLRDHUP`, and `EPOLLOUT`.
+The first wait uses `EPOLL_CTL_ADD` with `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
+Later waits consume cached notifications or park; no `MOD` or `EPOLLONESHOT` is
+used. The registration remains until `async_fd_close` removes it
 with `EPOLL_CTL_DEL` and then closes the descriptor. Close registered wrappers
 before destroying their scheduler; do not copy them or close their fd directly.
 Readiness lookup uses a sparse fd table with stable slots and a separate mutex
 per fd. Table pages are allocated lazily and retained until scheduler destruction;
 existing slots require neither allocation nor a global I/O lock. Each event holds
 the fd and a 33-bit generation, checked under the slot lock together with waiter
-delivery. Generations advance on each wait attempt that reaches registration,
-including after close and fd reuse; exhausted slots return `EOVERFLOW` rather
-than wrapping and accepting an old event.
+delivery. Generation zero is reserved for scheduler notifications. Generations
+advance on each registration attempt, including after close and fd reuse;
+exhausted slots return `EOVERFLOW` rather than wrapping and accepting an old event.
+Delivered waiters remain attached until they resume and acquire the slot lock,
+so cancellation cannot free a fiber while the poller is still waking it.
 The wrapper does not set `O_NONBLOCK`; open or configure the descriptor in
 nonblocking mode.
 Error/hangup events are returned in the event mask. On failure, the return value
@@ -223,7 +227,10 @@ An explicit `fiber_wake` can interrupt the wait; absent a readiness event, this
 returns zero with `errno = EINTR`. Closing an actively waited wrapper returns
 `-1` with `errno = EBUSY`.
 
-> WARNING: read and write operations must be done until `EAGAIN` or `EWOULDBLOCK` as `co_wait_fd` uses `EPOLLET`
+With edge-triggered I/O, attempt the operation first and drain reads/writes until
+`EAGAIN` or `EWOULDBLOCK` before waiting again. Retry the operation after every
+successful wait: cached readiness is a hint, not a guarantee that I/O will succeed.
+A continuously ready descriptor does not produce a new notification for each wait.
 
 ## Custom parking protocol
 

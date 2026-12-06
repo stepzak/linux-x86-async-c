@@ -1,11 +1,6 @@
-#include "co/fiber.h"
-#include "co/scheduler.h"
 #include "internal.h"
 #include "co/io.h"
-#include <asm-generic/errno.h>
 #include <errno.h>
-#include <pthread.h>
-#include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/epoll.h>
 
@@ -21,12 +16,12 @@
 
 struct io_slot {
     pthread_mutex_t mtx;
-    _Atomic(async_fd_t*) owner;
+    async_fd_t *owner;
     uint64_t generation;
-
-    _Atomic(fiber_t*) reader;
-    _Atomic(fiber_t*) writer;
-    _Atomic(uint32_t) err_events;
+    fiber_t *reader;
+    fiber_t *writer;
+    uint32_t ready_events;
+    uint32_t err_events;
 };
 
 typedef struct io_leaf { struct io_slot slots[IO_PAGE_COUNT]; } io_leaf_t;
@@ -97,191 +92,116 @@ static uint64_t io_pack_tag(unsigned fd, uint64_t gen) {
     return (gen << IO_FD_BITS) | fd;
 }
 
-void io_deliver(scheduler_t *sched, uint64_t u64_val, uint32_t events) {
-    unsigned fd = (unsigned)(u64_val & IO_FD_MASK);
-    uint64_t gen = u64_val >> IO_FD_BITS;
-
-    struct io_slot *slot = slot_lookup(sched, fd, false);
+void io_deliver(scheduler_t *sched, uint64_t token, uint32_t events) {
+    struct io_slot *slot = slot_lookup(sched, (unsigned)(token & IO_FD_MASK), false);
     if (!slot) return;
-
     pthread_mutex_lock(&slot->mtx);
-    if (atomic_load_explicit(&slot->owner, memory_order_relaxed) == NULL || slot->generation != gen) {
+    if (!slot->owner || slot->generation != (token >> IO_FD_BITS)) {
         pthread_mutex_unlock(&slot->mtx);
         return;
     }
-
-    if (events & (EPOLLERR | EPOLLHUP)) {
-        atomic_fetch_or_explicit(&slot->err_events, events & (EPOLLERR | EPOLLHUP), memory_order_release);
-
-        fiber_t *reader = atomic_load_explicit(&slot->reader, memory_order_acquire);
-        if (reader > IO_READY &&
-            atomic_compare_exchange_strong_explicit(&slot->reader, &reader, NULL,
-                                                    memory_order_acq_rel, memory_order_relaxed)) {
-            fiber_wake(reader);
-        }
-
-        fiber_t *writer = atomic_load_explicit(&slot->writer, memory_order_acquire);
-        if (writer > IO_READY &&
-            atomic_compare_exchange_strong_explicit(&slot->writer, &writer, NULL,
-                                                    memory_order_acq_rel, memory_order_relaxed)) {
-            fiber_wake(writer);
-        }
-
-        pthread_mutex_unlock(&slot->mtx);
-        return;
+    slot->err_events |= events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP);
+    uint32_t read_events = events & (EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP);
+    uint32_t write_events = events & (EPOLLOUT | EPOLLERR | EPOLLHUP);
+    if (read_events) {
+        if (slot->reader) {
+            slot->reader->revents |= read_events;
+            fiber_wake(slot->reader);
+        } else slot->ready_events |= read_events & EPOLLIN;
     }
-
-    if (events & (EPOLLIN | EPOLLRDHUP)) {
-        if (events & EPOLLRDHUP) {
-            atomic_fetch_or_explicit(&slot->err_events, EPOLLRDHUP, memory_order_release);
-        }
-        fiber_t *prev = atomic_exchange_explicit(&slot->reader, IO_READY, memory_order_acq_rel);
-        if (prev > IO_READY) {
-            fiber_t *expected = prev;
-            atomic_compare_exchange_strong_explicit(&slot->reader, &expected, NULL,
-                                                    memory_order_acq_rel, memory_order_relaxed);
-            fiber_wake(prev);
-        }
+    if (write_events) {
+        if (slot->writer) {
+            slot->writer->revents |= write_events;
+            fiber_wake(slot->writer);
+        } else slot->ready_events |= write_events & EPOLLOUT;
     }
-
-    if (events & EPOLLOUT) {
-        fiber_t *prev = atomic_exchange_explicit(&slot->writer, IO_READY, memory_order_acq_rel);
-        if (prev > IO_READY) {
-            fiber_t *expected = prev;
-            atomic_compare_exchange_strong_explicit(&slot->writer, &expected, NULL,
-                                                    memory_order_acq_rel, memory_order_relaxed);
-            fiber_wake(prev);
-        }
-    }
-
     pthread_mutex_unlock(&slot->mtx);
 }
-
 
 uint32_t co_wait_fd(async_fd_t *afd, uint32_t events, bool *is_ok) {
     if (is_ok) *is_ok = false;
     worker_t *w = worker_current();
-    if (!w || !afd || afd->fd < 0 || !events || (events & EPOLLEXCLUSIVE)) {
+    bool want_in = events == EPOLLIN || events == (EPOLLIN | EPOLLRDHUP);
+    bool want_out = events == EPOLLOUT;
+    if (!w || !afd || afd->fd < 0 || !(want_in || want_out)) {
         errno = EINVAL;
         return 0;
     }
     scheduler_t *sched = w->sched;
-    struct io_slot *slot = afd->slot ? afd->slot : slot_lookup(sched, (unsigned)afd->fd, true);
+    /* Do not read afd->slot outside the lock: first reader/writer registration
+     * on a shared wrapper may run concurrently on different workers. */
+    struct io_slot *slot = slot_lookup(sched, (unsigned)afd->fd, true);
     if (!slot) return 0;
-    if (atomic_load_explicit(&slot->owner, memory_order_acquire) != afd) {
-        pthread_mutex_lock(&slot->mtx);
-        if (atomic_load_explicit(&slot->owner, memory_order_relaxed) == NULL) {
-            if (slot->generation == IO_GENERATION_MAX) {
-                errno = EOVERFLOW;
-                pthread_mutex_unlock(&slot->mtx);
-                return 0;
-            }
-            atomic_store_explicit(&slot->reader, 0, memory_order_relaxed);
-            atomic_store_explicit(&slot->writer, 0, memory_order_relaxed);
-            atomic_store_explicit(&slot->err_events, 0, memory_order_relaxed);
-
-            struct epoll_event ev = {
-                .events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET,
-                .data.u64 = io_pack_tag((unsigned)afd->fd, slot->generation),
-            };
-            if (epoll_ctl(sched->epoll_fd, EPOLL_CTL_ADD, afd->fd, &ev) != 0) {
-                int err = errno;
-                pthread_mutex_unlock(&slot->mtx);
-                errno = err;
-                if (is_ok) *is_ok = false;
-                return 0;
-            }
-            afd->slot = slot;
-            afd->sched = sched;
-            afd->registered = true;            
-            atomic_store_explicit(&slot->owner, afd, memory_order_release);
-        } else if (atomic_load_explicit(&slot->owner, memory_order_relaxed) != afd) {
+    pthread_mutex_lock(&slot->mtx);
+    if (slot->owner && slot->owner != afd) {
+        pthread_mutex_unlock(&slot->mtx);
+        errno = EBUSY;
+        return 0;
+    }
+    if (!slot->owner) {
+        if (slot->generation == IO_GENERATION_MAX) {
             pthread_mutex_unlock(&slot->mtx);
-            errno = EBUSY;
-            if (is_ok) *is_ok = false;
+            errno = EOVERFLOW;
             return 0;
         }
+        /* Generation zero is reserved for scheduler tokens, including fd 1.
+         * Never reuse a generation after close or a failed ADD. */
+        uint64_t token = io_pack_tag((unsigned)afd->fd, ++slot->generation);
+        struct epoll_event event = {
+            .events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, .data.u64 = token};
+        if (epoll_ctl(sched->epoll_fd, EPOLL_CTL_ADD, afd->fd, &event) < 0) {
+            int error = errno == EEXIST ? EBUSY : errno;
+            pthread_mutex_unlock(&slot->mtx);
+            errno = error;
+            return 0;
+        }
+        slot->reader = slot->writer = NULL;
+        slot->ready_events = slot->err_events = 0;
+        slot->owner = afd;
+        afd->slot = slot;
+        afd->sched = sched;
+        afd->registered = true;
+    }
+    fiber_t **target = want_in ? &slot->reader : &slot->writer;
+    if (*target) {
         pthread_mutex_unlock(&slot->mtx);
-    }
-
-    bool want_in  = (events == EPOLLIN || events == (EPOLLIN | EPOLLRDHUP));
-    bool want_out = (events == EPOLLOUT);
-    if (!(want_in ^ want_out)) {
-        errno = EINVAL;
-        if (is_ok) *is_ok = false;
+        errno = EBUSY;
         return 0;
     }
-
+    uint32_t direction = want_in ? EPOLLIN : EPOLLOUT;
     uint32_t err_mask = EPOLLERR | EPOLLHUP | (want_in ? EPOLLRDHUP : 0);
-
-    _Atomic(fiber_t*)* target = want_in ? &slot->reader : &slot->writer;
-
-    fiber_t *self = worker_current()->current_fiber;
-
-    fiber_t *expected = self;
-
-    uint32_t cur_err = atomic_load_explicit(&slot->err_events, memory_order_acquire) & err_mask;
-    if (cur_err != 0) {
+    uint32_t revents = (slot->ready_events & direction) | (slot->err_events & err_mask);
+    if (revents) {
+        slot->ready_events &= ~direction;
+        pthread_mutex_unlock(&slot->mtx);
         if (is_ok) *is_ok = true;
-        return cur_err;
+        return revents;
     }
-
-    expected = IO_READY;
-    if (atomic_compare_exchange_strong_explicit(target, &expected, 0,
-                                            memory_order_acq_rel, memory_order_acquire)) {
-        if (is_ok) *is_ok = true;
-        return want_in ? EPOLLIN : EPOLLOUT;
-    }
-
-    if (expected > IO_READY) {
-        errno = EBUSY;
-        if (is_ok) *is_ok = false;
-        return 0;
-    }
-
+    fiber_t *self = w->current_fiber;
+    self->revents = 0;
     fiber_prepare_park();
-    expected = 0;
-    if (!atomic_compare_exchange_strong_explicit(target, &expected, self, memory_order_acq_rel, memory_order_acquire)) {
-        fiber_cancel_park();
-        if (expected == IO_READY) {
-            atomic_store_explicit(target, 0, memory_order_release);
-            if (is_ok) *is_ok = true;
-            return want_in ? EPOLLIN : EPOLLOUT;
-        }
-        errno = EBUSY;
-        return 0;
-    }
-    cur_err = atomic_load_explicit(&slot->err_events, memory_order_acquire) & err_mask;
-    if (cur_err != 0) {
-        expected = self;
-        if (atomic_compare_exchange_strong_explicit(target, &expected, 0, memory_order_acq_rel, memory_order_acquire)) {
-            fiber_cancel_park();
-        } else {
-            fiber_park();
-        }
-        if (is_ok) *is_ok = true;
-        return cur_err;
-    }
+    *target = self;
+    afd->waiting = true;
+    pthread_mutex_unlock(&slot->mtx);
     fiber_park();
 
-    expected = self;
-    if (atomic_compare_exchange_strong_explicit(target, &expected, 0, memory_order_acq_rel, memory_order_acquire)) {
-        errno = EINTR;
-        if (is_ok) *is_ok = false;
-        return 0;
-    }
-    cur_err = atomic_load_explicit(&slot->err_events, memory_order_acquire) & err_mask;
+    /* A manual wake may race with delivery. Waiting for the delivery lock before
+     * removing self guarantees the poller cannot retain a freed fiber pointer. */
+    pthread_mutex_lock(&slot->mtx);
+    *target = NULL;
+    afd->waiting = slot->reader || slot->writer;
+    revents = self->revents;
+    pthread_mutex_unlock(&slot->mtx);
+    if (!revents) { errno = EINTR; return 0; }
     if (is_ok) *is_ok = true;
-    return cur_err ? cur_err : (want_in ? EPOLLIN : EPOLLOUT);
+    return revents;
 }
 
 int async_fd_close(async_fd_t *afd) {
     if (!afd) { errno = EINVAL; return -1; }
     struct io_slot *slot = afd->slot;
     if (slot) pthread_mutex_lock(&slot->mtx);
-    if (slot && 
-        (atomic_load_explicit(&slot->reader, memory_order_acquire) > IO_READY 
-        || atomic_load_explicit(&slot->writer, memory_order_acquire) > IO_READY)) {
+    if (slot && (slot->reader || slot->writer)) {
         pthread_mutex_unlock(&slot->mtx);
         errno = EBUSY;
         return -1;
@@ -294,16 +214,11 @@ int async_fd_close(async_fd_t *afd) {
         return -1;
     }
     
-    if (slot && atomic_load_explicit(&slot->owner, memory_order_relaxed) == afd) {
-        atomic_store_explicit(&slot->owner, NULL, memory_order_release);
-    }
+    if (slot) slot->owner = NULL;
     int result = close(afd->fd);
     int error = errno;
     *afd = async_fd_init(-1);
-    if (slot) {
-        slot->generation++;
-        pthread_mutex_unlock(&slot->mtx);
-    }
+    if (slot) pthread_mutex_unlock(&slot->mtx);
     if (result < 0) errno = error;
     return result;
 }
@@ -326,10 +241,9 @@ static void table_cleanup(scheduler_t *sched, bool destroy) {
                     afd->waiting = false;
                     afd->sched = NULL;
                     afd->slot = NULL;
-                    atomic_store_explicit(&slot->owner, NULL, memory_order_release);
-                    atomic_store_explicit(&slot->reader, NULL, memory_order_release);
-                    atomic_store_explicit(&slot->writer, NULL, memory_order_release);
-                    atomic_store_explicit(&slot->err_events, 0, memory_order_release);
+                    slot->owner = NULL;
+                    slot->reader = slot->writer = NULL;
+                    slot->ready_events = slot->err_events = 0;
                 }
                 if (destroy) pthread_mutex_destroy(&slot->mtx);
             }

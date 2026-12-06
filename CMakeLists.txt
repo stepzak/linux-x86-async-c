@@ -95,8 +95,14 @@ if(CO_BUILD_TESTS)
             -Wl,--wrap=epoll_ctl -Wl,--wrap=epoll_wait -Wl,--wrap=calloc)
         add_test(NAME io_registration_single COMMAND test_io_registration 1)
         add_test(NAME io_registration_multi COMMAND test_io_registration 4)
+
+        add_executable(test_io_et tests/io_et.c)
+        target_link_libraries(test_io_et PRIVATE co::co)
+        target_link_options(test_io_et PRIVATE -Wl,--wrap=epoll_ctl -Wl,--wrap=fiber_wake)
+        add_test(NAME io_et_single COMMAND test_io_et 1)
+        add_test(NAME io_et_multi COMMAND test_io_et 4)
         set_tests_properties(runtime_single runtime_multi runtime_failures stack_pool
-            io_registration_single io_registration_multi PROPERTIES TIMEOUT 30)
+            io_registration_single io_registration_multi io_et_single io_et_multi PROPERTIES TIMEOUT 30)
     endif()
 endif()
 

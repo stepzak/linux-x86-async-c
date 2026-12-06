@@ -162,6 +162,9 @@ static void io_checks(void *arg, void *result) {
         bool ok = false;
         CHECK(co_wait_fd(&afd, EPOLLIN, &ok) & EPOLLIN);
         CHECK(ok && worker_current()->id == owner);
+        uint64_t value, one = 1;
+        CHECK(read(afd.fd, &value, sizeof(value)) == sizeof(value));
+        CHECK(write(afd.fd, &one, sizeof(one)) == sizeof(one));
     }
     uint64_t value;
     CHECK(read(afd.fd, &value, sizeof(value)) == sizeof(value));

@@ -67,10 +67,19 @@ static void loop_task(void *arg, void *result) {
         if (job->kind == BENCH_YIELD) {
             fiber_yield();
         } else {
+            uint64_t one = 1, value;
+            if (write(job->afd.fd, &one, sizeof(one)) != sizeof(one)) {
+                job->error = EIO;
+                return;
+            }
             bool ok;
             uint32_t events = co_wait_fd(&job->afd, EPOLLIN, &ok);
             if (!ok || !(events & EPOLLIN)) {
                 job->error = errno ? errno : EIO;
+                return;
+            }
+            if (read(job->afd.fd, &value, sizeof(value)) != sizeof(value)) {
+                job->error = EIO;
                 return;
             }
         }
@@ -93,8 +102,8 @@ static int measure_loops(bench_kind_t kind, size_t count, uint64_t operations, u
         jobs[i].kind = kind;
         jobs[i].iterations = operations / count + (i < operations % count);
         if (kind == BENCH_IO) {
-            /* Leave the counter unread: the fd remains ready on every wait. */
-            jobs[i].afd = async_fd_init(eventfd(1, EFD_NONBLOCK | EFD_CLOEXEC));
+            /* Each iteration writes, waits, then drains the counter for ET. */
+            jobs[i].afd = async_fd_init(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
             if (jobs[i].afd.fd < 0) { error = errno; break; }
         }
         fibers[i] = fiber_create((task_t){.func = loop_task, .arg = &jobs[i]});
